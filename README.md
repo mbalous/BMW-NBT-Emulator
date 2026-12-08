@@ -145,6 +145,9 @@ Open an issue on GitHub ("Issues" → "New issue") with:
 
 ## Developers
 
+For fork development, automated checks, and upstream synchronization, see
+[CI and fork development](docs/CI.md). The `dev/ci` branch contains all CI layers.
+
 Developed collaboratively by:
 
 - [davisod](https://github.com/DAviS0d)
