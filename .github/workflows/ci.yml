@@ -154,7 +154,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libegl1-mesa libgles2 xvfb xauth
+          sudo apt-get install -y --no-install-recommends libegl1 libegl-mesa0 libgl1-mesa-dri libgles2 xvfb xauth
       - name: Windows graphics dependencies
         if: runner.os == 'Windows'
         run: python .github/scripts/setup-angle.py
@@ -162,26 +162,28 @@ jobs:
         with:
           name: bridge-${{ matrix.platform }}
       - name: Restore this run's binaries
+        id: binaries
         run: tar -xf bridge.tar
       - name: Python unit tests
+        if: '!cancelled() && steps.binaries.outcome == ''success'''
         run: python .github/scripts/run.py 300 python-unit python -m unittest discover -s work/graphics-port/hmi-runner/tests -v
       - name: Synthetic IFS tests
-        if: '!cancelled()'
+        if: '!cancelled() && steps.binaries.outcome == ''success'''
         run: python .github/scripts/run.py 120 ifs python tools/test_repack_nbt_ifs.py -v
       - name: Clock adapter tests
-        if: '!cancelled()'
+        if: '!cancelled() && steps.binaries.outcome == ''success'''
         run: python .github/scripts/run.py 120 clock python tools/test_clock_adapter.py -v
       - name: Guest ELF contract
-        if: '!cancelled()'
+        if: '!cancelled() && steps.binaries.outcome == ''success'''
         run: python .github/scripts/run.py 120 guest-elf python work/bridge-v2/tests/test_guest_elf.py
       - name: Native DMA ring contract
-        if: '!cancelled()'
+        if: '!cancelled() && steps.binaries.outcome == ''success'''
         run: python .github/scripts/run.py 180 ring "work/bridge-v2/tests/ring_harness${EXE_SUFFIX}"
       - name: Linux renderer E2E
-        if: '!cancelled() && runner.os == ''Linux'''
+        if: '!cancelled() && steps.binaries.outcome == ''success'' && runner.os == ''Linux'''
         run: python .github/scripts/run.py 300 renderer xvfb-run -a python work/bridge-v2/tests/test_host_e2e.py
       - name: Windows renderer E2E
-        if: '!cancelled() && runner.os == ''Windows'''
+        if: '!cancelled() && steps.binaries.outcome == ''success'' && runner.os == ''Windows'''
         run: python .github/scripts/run.py 300 renderer python work/bridge-v2/tests/test_host_e2e.py
       - name: Upload test diagnostics
         if: '!cancelled()'
