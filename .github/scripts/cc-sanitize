@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 case "$NBT_SANITIZER" in
-  address) flags=(-fsanitize=address,undefined -fno-sanitize-recover=all) ;;
+  address) flags=("-fsanitize=address,undefined" -fno-sanitize-recover=all) ;;
   thread) flags=(-fsanitize=thread) ;;
   *) echo "Unsupported sanitizer: $NBT_SANITIZER" >&2; exit 2 ;;
 esac
