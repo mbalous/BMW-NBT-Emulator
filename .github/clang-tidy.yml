@@ -1,0 +1,10 @@
+Checks: >
+  -*,
+  clang-analyzer-*,
+  bugprone-sizeof-expression,
+  bugprone-suspicious-memset-usage,
+  bugprone-branch-clone,
+  bugprone-integer-division
+WarningsAsErrors: '*'
+HeaderFilterRegex: 'work/bridge-v2/(host|tests)/'
+SystemHeaders: false

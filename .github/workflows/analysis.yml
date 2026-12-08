@@ -1,0 +1,103 @@
+name: CI analysis
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: analysis-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  workflows:
+    name: Workflow lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GIT_LFS_SKIP_SMUDGE: '1'
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Install pinned actionlint
+        run: |
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/actionlint.tar.gz" https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          shellcheck --version
+      - name: Validate workflows and compiler wrapper
+        run: |
+          python3 .github/scripts/run.py 120 actionlint "$RUNNER_TEMP/actionlint"
+          python3 .github/scripts/run.py 120 shellcheck shellcheck .github/scripts/cc-sanitize
+      - name: Upload lint diagnostics
+        if: '!cancelled()'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: workflow-lint-logs
+          path: ci-logs/
+          if-no-files-found: warn
+          retention-days: 7
+
+  tidy:
+    name: Native static analysis (advisory findings)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GIT_LFS_SKIP_SMUDGE: '1'
+      CC: clang-18
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/
+            /tools/nbt_toolchain.py
+            /work/bridge-v2/build.py
+            /work/bridge-v2/host/*.c
+            /work/bridge-v2/host/*.h
+            /work/bridge-v2/tests/*.c
+            /work/bridge-v2/tests/*.h
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Install native analysis dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang-18 clang-tidy-18 clang-tools-18 bear pkg-config libegl1-mesa-dev libgles2-mesa-dev
+          clang-tidy-18 --version
+      - name: Capture actual renderer compilation
+        run: python .github/scripts/run.py 600 capture-renderer bear --output compile_commands.json -- python work/bridge-v2/build.py host
+      - name: Append actual ring harness compilation
+        run: python .github/scripts/run.py 600 capture-ring bear --append --output compile_commands.json -- python work/bridge-v2/build.py tests
+      - name: Validate database and analysis configuration
+        run: |
+          python -c "import json; d = json.load(open('compile_commands.json')); assert any(c['file'].endswith('/host/render.c') for c in d); assert any(c['file'].endswith('/tests/ring_harness.c') for c in d); print('Captured', len(d), 'compile commands')"
+          clang-tidy-18 --verify-config --config-file=.github/clang-tidy.yml
+      - name: Analyze native source (advisory)
+        id: findings
+        continue-on-error: true
+        run: python .github/scripts/run.py 600 clang-tidy run-clang-tidy-18 -p . -config-file .github/clang-tidy.yml
+      - name: Summarize advisory outcome
+        if: '!cancelled()'
+        env:
+          OUTCOME: ${{ steps.findings.outcome }}
+        run: |
+          echo "### clang-tidy: $OUTCOME (findings are advisory)" >> "$GITHUB_STEP_SUMMARY"
+          echo 'Dependency installation, compilation capture, and configuration checks are blocking. Review the clang-tidy log for findings or analysis execution errors; neither is suppressed.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload static diagnostics
+        if: '!cancelled()'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: static-analysis-logs
+          path: |
+            ci-logs/
+            compile_commands.json
+          if-no-files-found: warn
+          retention-days: 7
