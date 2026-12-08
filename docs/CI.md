@@ -81,8 +81,12 @@ volatile/fence-based shared-memory protocol: investigate a report rather than
 assuming either a proven production race or a harmless false positive.
 
 clang-tidy captures actual host/harness compile commands using Bear and appends
-both builds to the database. Configuration and database coverage are checked
-before the advisory analysis step. Findings cause that step to fail visibly but
+both builds to the database. Nested Clang `-cc1` frontend captures are removed;
+the raw and driver-only databases are retained. Configuration, database coverage,
+and fatal compiler diagnostics are checked separately from advisory findings.
+Generic Annex K API-replacement recommendations are excluded; the selected
+checks focus on correctness rather than replacing every `memcpy`/`memset`.
+Findings cause the analysis step to fail visibly but
 do not block the job. Inspect the retained log to distinguish findings from tool
 execution errors. Windows-only source and QNX guest code are not represented as
 analyzed.
