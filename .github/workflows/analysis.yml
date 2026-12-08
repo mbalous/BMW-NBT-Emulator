@@ -78,12 +78,26 @@ jobs:
         run: python .github/scripts/run.py 600 capture-ring bear --append --output compile_commands.json -- python work/bridge-v2/build.py tests
       - name: Validate database and analysis configuration
         run: |
-          python -c "import json; d = json.load(open('compile_commands.json')); assert any(c['file'].endswith('/host/render.c') for c in d); assert any(c['file'].endswith('/tests/ring_harness.c') for c in d); print('Captured', len(d), 'compile commands')"
+          python .github/scripts/prepare-tidy.py
           clang-tidy-18 --verify-config --config-file=.github/clang-tidy.yml
       - name: Analyze native source (advisory)
         id: findings
         continue-on-error: true
         run: python .github/scripts/run.py 600 clang-tidy run-clang-tidy-18 -p . -config-file .github/clang-tidy.yml
+      - name: Reject analysis setup errors
+        if: '!cancelled() && steps.findings.outcome != ''skipped'''
+        env:
+          ANALYSIS_EXIT: ${{ steps.findings.outputs.exit_code }}
+        run: |
+          case "$ANALYSIS_EXIT" in
+            0|1) ;;
+            *) echo "::error::Analysis did not finish normally (exit=$ANALYSIS_EXIT)"; exit 1 ;;
+          esac
+          test -f ci-logs/clang-tidy.log
+          if grep -E '\[clang-diagnostic-error\]|Traceback|error: (error reading|unable to|no input)' ci-logs/clang-tidy.log; then
+            echo '::error::clang-tidy could not analyze the captured commands'
+            exit 1
+          fi
       - name: Summarize advisory outcome
         if: '!cancelled()'
         env:
@@ -98,6 +112,6 @@ jobs:
           name: static-analysis-logs
           path: |
             ci-logs/
-            compile_commands.json
+            compile_commands*.json
           if-no-files-found: warn
           retention-days: 7

@@ -27,6 +27,10 @@ with path.open("wb") as output:
         child.wait()
         result = 124
 print(path.read_text(encoding="utf-8", errors="replace"), end="", flush=True)
+step_output = os.environ.get("GITHUB_OUTPUT")
+if step_output:
+    with open(step_output, "a", encoding="utf-8") as output:
+        output.write(f"exit_code={result}\n")
 summary = os.environ.get("GITHUB_STEP_SUMMARY")
 if summary:
     with open(summary, "a", encoding="utf-8") as output:
