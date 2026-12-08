@@ -53,7 +53,7 @@ workflow run. Tar preserves Linux executable modes. Artifacts expire after seven
 days and contain only explicit project outputs or diagnostic logs, not the
 workspace or proprietary assets.
 
-No existing test is modified or hidden. Windows-specific skips already present
+No test failure is hidden. Windows-specific skips already present
 in the suite remain visible. `tools/test_native_sports_contract.py` is excluded
 because it requires an exact proprietary HMI binary; synthetic repacking and
 clock tests do not require firmware. The normal guest ELF test does not certify
@@ -76,9 +76,10 @@ require privileged events/secrets. Scheduled runs are intentionally deferred.
 Sanitizers instrument the existing host/harness builds through a CI-only `CC`
 wrapper, not a second source list. ASan/UBSan and TSan run separately; the
 freestanding QNX guest is not instrumented. No leak/race suppressions or blanket
-error recovery are installed. TSan cannot fully model the simulator's
-volatile/fence-based shared-memory protocol: investigate a report rather than
-assuming either a proven production race or a harmless false positive.
+error recovery are installed. Linux DMA control words and the simulated guest
+use matching lock-free acquire/release operations, preserving the guest wire
+layout and allowing TSan to check payload ownership between the host threads.
+This does not instrument the actual QNX guest or validate QEMU-backed DMA.
 
 clang-tidy captures actual host/harness compile commands using Bear and appends
 both builds to the database. Nested Clang `-cc1` frontend captures are removed;
@@ -91,23 +92,29 @@ do not block the job. Inspect the retained log to distinguish findings from tool
 execution errors. Windows-only source and QNX guest code are not represented as
 analyzed.
 
-### Initial hosted observations
+### CI findings fixed in the platform foundation
 
-- Both platform builds pass, including the optional native guest.
-- Linux's complete test job passes. Windows' non-unit suites, including renderer
-  E2E, pass, but
+- Both platform builds and their complete applicable test suites pass, including
+  the optional native guest build and real renderer E2E tests.
+- CI originally exposed a Windows failure in
   `test_runtime_platform.PlatformTests.test_linux_executable_paths_do_not_select_windows`
-  fails: mocking `WINDOWS=False` does not change the actual Windows Python
-  executable's `.exe` suffix. The blocking check remains red; the CI-only scope
-  intentionally leaves application/tests untouched.
-- ASan/UBSan ring and renderer tests pass with leak checks enabled.
-- Manual TSan reports concurrent cursor access between
-  `dmaring.c:glh_dma_mem_read` and `ring_harness.c:g_publish` and exits 66.
-  The report is retained, advisory, and not suppressed.
+  because mocking `WINDOWS=False` left the real Windows Python executable in the
+  fixture. The test now supplies a Linux interpreter path and a competing
+  `pythonw.exe` fixture, without changing correct runtime executable selection.
+- CI also exposed concurrent plain control-word accesses between Linux
+  `dmaring.c:glh_dma_mem_read` and `ring_harness.c:g_publish`. The platform
+  foundation now uses atomic header accesses and matching simulated-guest
+  publication. Bounds, the write whitelist, Windows process-memory operations,
+  and bulk payload copies remain unchanged. The ring checks also cover unaligned
+  header reads and reads spanning the header/payload boundary.
+- ASan/UBSan ring and renderer tests pass with leak checks enabled. The explicit
+  TSan ring diagnostic now passes without suppressions. Its policy remains
+  advisory.
 
 Hosted evidence:
-[platform baseline](https://github.com/mbalous/BMW-NBT-Emulator/actions/runs/48183189288),
-[sanitizer baseline](https://github.com/mbalous/BMW-NBT-Emulator/actions/runs/48183968113).
+[platform fixes](https://github.com/mbalous/BMW-NBT-Emulator/actions/runs/48186754167),
+[ASan/UBSan and TSan](https://github.com/mbalous/BMW-NBT-Emulator/actions/runs/48186754229),
+[static analysis and workflow lint](https://github.com/mbalous/BMW-NBT-Emulator/actions/runs/48186754196).
 These observations describe those commits, not a promise that future CI is green.
 
 ## Integrating upstream fixes
