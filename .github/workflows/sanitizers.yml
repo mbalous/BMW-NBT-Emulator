@@ -1,9 +1,11 @@
 name: Native sanitizers
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_call:
+    outputs:
+      checks:
+        description: Result of the required address and undefined-behavior sanitizer job
+        value: ${{ jobs.native.outputs.result }}
   workflow_dispatch:
     inputs:
       tsan:
@@ -15,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: sanitizers-${{ github.event_name }}-${{ github.ref }}
+  group: sanitizers-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -23,11 +25,13 @@ jobs:
     name: Sanitizers (${{ matrix.mode }})
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      result: ${{ steps.passed.outputs.result }}
     continue-on-error: ${{ matrix.mode == 'thread' }}
     strategy:
       fail-fast: false
       matrix:
-        mode: ${{ fromJSON(((github.event_name == 'workflow_dispatch' && inputs.tsan) || startsWith(github.ref, 'refs/heads/diagnostics/tsan/')) && '["address","thread"]' || '["address"]') }}
+        mode: ${{ fromJSON((inputs.tsan || (github.workflow == 'Native sanitizers' && startsWith(github.ref, 'refs/heads/diagnostics/tsan/'))) && '["address","thread"]' || '["address"]') }}
     env:
       GIT_LFS_SKIP_SMUDGE: '1'
       CC: ${{ github.workspace }}/.github/scripts/cc-sanitize
@@ -86,3 +90,7 @@ jobs:
           path: ci-logs/
           if-no-files-found: warn
           retention-days: 7
+      - name: Mark required sanitizer checks complete
+        if: matrix.mode == 'address'
+        id: passed
+        run: echo 'result=success' >> "$GITHUB_OUTPUT"

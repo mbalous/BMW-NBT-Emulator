@@ -1,16 +1,18 @@
 name: CI analysis
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_call:
+    outputs:
+      checks:
+        description: Whether both workflow lint and static analysis passed
+        value: ${{ jobs.workflows.outputs.result == 'success' && jobs.tidy.outputs.result == 'success' && 'success' || 'failure' }}
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: analysis-${{ github.event_name }}-${{ github.ref }}
+  group: analysis-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -18,6 +20,8 @@ jobs:
     name: Workflow lint
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      result: ${{ steps.passed.outputs.result }}
     env:
       GIT_LFS_SKIP_SMUDGE: '1'
     steps:
@@ -43,11 +47,16 @@ jobs:
           path: ci-logs/
           if-no-files-found: warn
           retention-days: 7
+      - name: Mark workflow lint complete
+        id: passed
+        run: echo 'result=success' >> "$GITHUB_OUTPUT"
 
   tidy:
     name: Native static analysis
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      result: ${{ steps.passed.outputs.result }}
     env:
       GIT_LFS_SKIP_SMUDGE: '1'
       CC: clang-18
@@ -101,3 +110,6 @@ jobs:
             compile_commands*.json
           if-no-files-found: warn
           retention-days: 7
+      - name: Mark static analysis complete
+        id: passed
+        run: echo 'result=success' >> "$GITHUB_OUTPUT"
