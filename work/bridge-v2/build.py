@@ -45,10 +45,21 @@ def run(cmd):
     subprocess.run(cmd, check=True)
 
 
+def guest_command(out, native=False):
+    gdir = os.path.join(ROOT, "guest")
+    sources = GUEST_SOURCES
+    defines = []
+    if native:
+        sources = sources + ["native_patch.c", "native_sports.c", "native_devices.c"]
+        defines = ["-DNBT_EXPERIMENTAL_NATIVE=1"]
+    return [zig_path(), "cc", *GUEST_FLAGS, *defines, "-o", out,
+            *[os.path.join(gdir, s) for s in sources]]
+
+
 def build_guest():
     gdir = os.path.join(ROOT, "guest")
     out = os.path.join(gdir, "libnbtgl.so")
-    run([zig_path(), "cc", *GUEST_FLAGS, "-o", out, *[os.path.join(gdir, s) for s in GUEST_SOURCES]])
+    run(guest_command(out))
     print(f"guest  {out}\n  sha256 {sha256(out)}", flush=True)
     return out
 
@@ -57,9 +68,7 @@ def build_native_guest():
     """Build the isolated, opt-in original-HMI extension profile."""
     gdir = os.path.join(ROOT, 'guest')
     out = os.path.join(gdir, 'libnbtgl-native.so')
-    sources = GUEST_SOURCES + ['native_patch.c', 'native_sports.c', 'native_devices.c']
-    run([zig_path(), 'cc', *GUEST_FLAGS, '-DNBT_EXPERIMENTAL_NATIVE=1', '-o', out,
-         *[os.path.join(gdir, name) for name in sources]])
+    run(guest_command(out, native=True))
     print(f'native guest {out}\n  sha256 {sha256(out)}', flush=True)
     return out
 
@@ -73,11 +82,25 @@ def host_link_inputs():
     ]
 
 
+def ring_sources():
+    return [os.path.join(ROOT, "tests", "ring_harness.c")] + [
+        os.path.join(ROOT, "host", s) for s in ("logx.c", "dmaring.c", "idle.c", "validate.c", "shaders.c")
+    ]
+
+
+def windows_command(out, tests=False):
+    if tests:
+        return [zig_path(), "cc", *HOST_FLAGS, "-I", os.path.join(ROOT, "host"),
+                "-I", os.path.join(ANGLE, "include"), "-o", out, *ring_sources(), "-lkernel32"]
+    args = [*[os.path.join(ROOT, "host", s) for s in HOST_SOURCES], *host_link_inputs()]
+    return [zig_path(), "cc", *HOST_FLAGS, "-o", out, *args]
+
+
 def build_host():
     hdir = os.path.join(ROOT, "host")
     out = os.path.join(hdir, "nbt-glhost-v2.exe" if os.name == "nt" else "nbt-glhost-v2")
     if os.name == "nt":
-        run([zig_path(), "cc", *HOST_FLAGS, "-o", out, *[os.path.join(hdir, s) for s in HOST_SOURCES], *host_link_inputs()])
+        run(windows_command(out))
     else:
         sources = ["channel_posix.c" if s == "channel.c" else s for s in HOST_SOURCES]
         if "NBT_EGL_LIBS" in os.environ:
@@ -101,9 +124,9 @@ def build_tests():
     hdir = os.path.join(ROOT, "host")
     tdir = os.path.join(ROOT, "tests")
     out = os.path.join(tdir, "ring_harness.exe" if os.name == "nt" else "ring_harness")
-    srcs = [os.path.join(tdir, "ring_harness.c")] + [os.path.join(hdir, s) for s in ("logx.c", "dmaring.c", "idle.c", "validate.c", "shaders.c")]
+    srcs = ring_sources()
     if os.name == "nt":
-        run([zig_path(), "cc", *HOST_FLAGS, "-I", hdir, "-I", os.path.join(ANGLE, "include"), "-o", out, *srcs, "-lkernel32"])
+        run(windows_command(out, tests=True))
     else:
         run([os.environ.get("CC", "cc"), "-O2", "-std=c11", "-D_GNU_SOURCE",
              "-Wall", "-Wextra", "-Werror", "-pthread", "-I", hdir, "-o", out, *srcs])

@@ -13,6 +13,8 @@ void glh_log_init(void)
 {
     if (InterlockedCompareExchange(&g_log_ready, 1, 0) == 0) {
         InitializeCriticalSection(&g_log_lock);
+        /* The Windows CRT defines _IONBF as 4; Cppcheck's libc model only accepts 0-2. */
+        // cppcheck-suppress invalidFunctionArg
         setvbuf(stderr, NULL, _IONBF, 0);
         InterlockedExchange(&g_log_ready, 2);
     }
