@@ -1,13 +1,16 @@
 """© 2026 davisod & JEtsKi
 Bridge v2 build script: builds guest libnbtgl.so (QNX i386) and host nbt-glhost-v2.exe (Windows x64) with zig cc.
 
-Usage:  py -3 build.py [guest|host|tests|all]   (default: all = guest + host)
+Usage: python build.py [guest|native-guest|host|tests|all|window-profile [--native]]
 """
+import argparse
 import hashlib
 import os
+from pathlib import Path
+import shlex
 import subprocess
 import sys
-import shlex
+import tempfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(ROOT, "..", ".."))
@@ -56,9 +59,9 @@ def guest_command(out, native=False):
             *[os.path.join(gdir, s) for s in sources]]
 
 
-def build_guest():
+def build_guest(out=None):
     gdir = os.path.join(ROOT, "guest")
-    out = os.path.join(gdir, "libnbtgl.so")
+    out = str(out or os.path.join(gdir, "libnbtgl.so"))
     run(guest_command(out))
     print(f"guest  {out}\n  sha256 {sha256(out)}", flush=True)
     return out
@@ -96,9 +99,9 @@ def windows_command(out, tests=False):
     return [zig_path(), "cc", *HOST_FLAGS, "-o", out, *args]
 
 
-def build_host():
+def build_host(out=None):
     hdir = os.path.join(ROOT, "host")
-    out = os.path.join(hdir, "nbt-glhost-v2.exe" if os.name == "nt" else "nbt-glhost-v2")
+    out = str(out or os.path.join(hdir, "nbt-glhost-v2.exe" if os.name == "nt" else "nbt-glhost-v2"))
     if os.name == "nt":
         run(windows_command(out))
     else:
@@ -112,7 +115,7 @@ def build_host():
              "-Wall", "-Wextra", "-Werror", "-pthread", "-o", out,
              *[os.path.join(hdir, s) for s in sources], *graphics])
     for junk in ("nbt-glhost-v2.pdb", "nbt-glhost-v2.lib"):
-        p = os.path.join(hdir, junk)
+        p = os.path.join(os.path.dirname(out), junk)
         if os.path.exists(p):
             os.remove(p)
     print(f"host   {out}\n  sha256 {sha256(out)}", flush=True)
@@ -138,8 +141,36 @@ def build_tests():
     return out
 
 
+def build_window_profile(native):
+    from repack_nbt_ifs import repack
+
+    variant = "integrated" if native else "original"
+    suffix = "native" if native else "prio"
+    source = Path(ROOT) / "ifs" / f"walthread_keyboard_dma_v2_{suffix}.ifs"
+    target = Path(REPO) / "outputs" / "native-windows" / variant / ("windows" if os.name == "nt" else "linux")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists():
+        raise FileExistsError(f"Move {target} aside before rebuilding the window profile")
+    if not source.is_file():
+        raise FileNotFoundError(source)
+    with tempfile.TemporaryDirectory(prefix=f".{variant}-", dir=target.parent) as temp:
+        work = Path(temp)
+        guest = Path(build_guest(work / "libnbtgl.so"))
+        build_host(work / ("nbt-glhost-v2.exe" if os.name == "nt" else "nbt-glhost-v2"))
+        repack(source, work / "boot.ifs", {"boot/lib/libnbtgl.so": guest})
+        guest.unlink()
+        work.rename(target)
+    print(f"Window-enabled {variant} profile: {target}", flush=True)
+
+
 def main():
     what = sys.argv[1] if len(sys.argv) > 1 else "all"
+    if what == "window-profile":
+        parser = argparse.ArgumentParser(prog=f"{sys.argv[0]} window-profile")
+        parser.add_argument("--native", action="store_true", help="build from the integrated profile")
+        args = parser.parse_args(sys.argv[2:])
+        build_window_profile(args.native)
+        return
     if what == 'native-guest':
         build_native_guest()
         return

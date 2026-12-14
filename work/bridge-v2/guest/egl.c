@@ -1,15 +1,125 @@
 /* © 2026 davisod & JEtsKi
- * libnbtgl (bridge v2, guest): EGL 1.4 surface of the bridge (fixed handles, local answers, swap markers).
+ * libnbtgl (bridge v2, guest): legacy pbuffer and emulator-owned EGL window surfaces.
  */
 #include "nbt_guest.h"
 #include "gl_types.h"
+#include "../window_protocol.h"
 
 #define ONE ((void *)1)
 
-static volatile EGLint g_egl_error = 0x3000;
 static volatile uint32_t g_frames;
+static volatile int g_window_owner;
+static uint32_t g_next_window;
+static int g_window_version;
 
-static void set_error(EGLint e) { g_egl_error = e; }
+typedef struct {
+    uint32_t id, surface;
+    int w, h;
+} guest_window;
+
+static guest_window g_windows[NBT_WINDOW_LIMIT];
+
+static void set_error(EGLint e) { nbt_self()->egl_error = e; }
+
+static int owns_windows(void)
+{
+    return nbt_self()->window_provider;
+}
+
+static void *window_handle(uint32_t id, int surface)
+{
+    return (void *)(uintptr_t)(2u * id + (uint32_t)surface);
+}
+
+static guest_window *find_window(void *handle, int surface)
+{
+    if (!owns_windows()) return NULL;
+    for (unsigned i = 0; i < NBT_WINDOW_LIMIT; ++i) {
+        guest_window *w = &g_windows[i];
+        uint32_t id = surface ? w->surface : w->id;
+        if (id && window_handle(id, surface) == handle)
+            return w;
+    }
+    return NULL;
+}
+
+static int window_call(uint32_t op, const uint32_t *args, unsigned count)
+{
+    nbt_thread *t = nbt_self();
+    uint32_t ack = 0;
+    nbt_rec_begin(t, op, count * 4);
+    for (unsigned i = 0; i < count; ++i) nbt_rec_u32(t, args[i]);
+    return nbt_rec_call(t, &ack, 4, NULL, 0) && ack == 1;
+}
+
+static int host_supports_windows(void)
+{
+    if (!g_window_version) {
+        nbt_thread *t = nbt_self();
+        uint32_t values[16] = {0};
+        nbt_rec_begin(t, 104, 4);
+        nbt_rec_u32(t, NBT_WINDOW_QUERY);
+        g_window_version = -1;
+        if (nbt_rec_call(t, values, sizeof values, NULL, 0)) {
+            if (values[0] == NBT_WINDOW_VERSION) g_window_version = 1;
+            else {
+                /* Older renderers forward this private query to GLES. Clear its INVALID_ENUM. */
+                uint32_t error;
+                nbt_rec_begin(t, 105, 0);
+                (void)nbt_rec_call(t, &error, 4, NULL, 0);
+            }
+        }
+    }
+    return g_window_version == 1;
+}
+
+void *nbtCreateWindow(int width, int height)
+{
+    if (width <= 0 || height <= 0 || width > NBT_WINDOW_DIM_MAX || height > NBT_WINDOW_DIM_MAX) {
+        set_error(0x300C); /* EGL_BAD_PARAMETER */
+        return NULL;
+    }
+    if (!owns_windows()) {
+        if (!__sync_bool_compare_and_swap(&g_window_owner, 0, 1)) {
+            set_error(0x3002); /* EGL_BAD_ACCESS */
+            return NULL;
+        }
+        nbt_self()->window_provider = 1;
+    }
+    for (unsigned i = 0; i < NBT_WINDOW_LIMIT && g_next_window < 0x7fffffffu; ++i) {
+        guest_window *w = &g_windows[i];
+        if (w->id) continue;
+        w->id = ++g_next_window;
+        w->w = width;
+        w->h = height;
+        return window_handle(w->id, 0);
+    }
+    set_error(0x3003); /* EGL_BAD_ALLOC */
+    return NULL;
+}
+
+uint32_t nbtPlaceWindow(void *window, int x, int y, int z, uint32_t visible)
+{
+    guest_window *w = find_window(window, 0);
+    if (!w || !w->surface) { set_error(0x300B); return 0; }
+    if (x < -NBT_WINDOW_POS_LIMIT || x > NBT_WINDOW_POS_LIMIT ||
+        y < -NBT_WINDOW_POS_LIMIT || y > NBT_WINDOW_POS_LIMIT || visible > 1) {
+        set_error(0x300C);
+        return 0;
+    }
+    uint32_t args[] = {w->surface, (uint32_t)x, (uint32_t)y, (uint32_t)z, visible};
+    if (!window_call(NBT_WINDOW_PLACE, args, 5)) { set_error(0x300B); return 0; }
+    return 1;
+}
+
+uint32_t nbtDestroyWindow(void *window)
+{
+    guest_window *w = find_window(window, 0);
+    if (!w) { set_error(0x300B); return 0; }
+    if (w->surface) { set_error(0x3002); return 0; }
+    w->id = 0;
+    return 1;
+}
 
 static void surface_size(EGLint *w, EGLint *h)
 {
@@ -61,7 +171,7 @@ NBT_API EGLBoolean eglGetConfigAttrib(EGLDisplay dpy, EGLConfig cfg, EGLint attr
     case 0x3028: v = 1; break;
     case 0x302E: v = 1; break;
     case 0x302F: v = 0; break;
-    case 0x3033: v = 5; break;
+    case 0x3033: v = 5; break; /* EGL_PBUFFER_BIT | EGL_WINDOW_BIT */
     case 0x3040: v = 0x44; break;
     case 0x3042: v = 0x44; break;
     case 0x303F: v = 0x308E; break;
@@ -74,10 +184,18 @@ NBT_API EGLBoolean eglGetConfigAttrib(EGLDisplay dpy, EGLConfig cfg, EGLint attr
 
 NBT_API EGLSurface eglCreateWindowSurface(EGLDisplay dpy, EGLConfig cfg, EGLNativeWindowType win, const EGLint *attrs)
 {
-    (void)dpy; (void)cfg; (void)win; (void)attrs;
-    set_error(0x300B);
-    nbt_fd2("NBT native window not implemented\n");
-    return (EGLSurface)0;
+    if (dpy != ONE) { set_error(0x3008); return NULL; }
+    guest_window *w = find_window(win, 0);
+    if (!w) { set_error(0x300B); return NULL; }
+    if (cfg != ONE) { set_error(0x3005); return NULL; }
+    if (attrs && *attrs != 0x3038) { set_error(0x3004); return NULL; }
+    if (w->surface || g_next_window == 0x7fffffffu) { set_error(0x3003); return NULL; }
+    if (!host_supports_windows()) { set_error(0x3009); return NULL; }
+    uint32_t id = ++g_next_window;
+    uint32_t args[] = {id, (uint32_t)w->w, (uint32_t)w->h};
+    if (!window_call(NBT_WINDOW_CREATE, args, 3)) { set_error(0x3003); return NULL; }
+    w->surface = id;
+    return window_handle(id, 1);
 }
 
 NBT_API EGLSurface eglCreatePbufferSurface(EGLDisplay dpy, EGLConfig cfg, const EGLint *attrs) { (void)dpy; (void)cfg; (void)attrs; return ONE; }
@@ -85,7 +203,15 @@ NBT_API EGLContext eglCreateContext(EGLDisplay dpy, EGLConfig cfg, EGLContext sh
 
 NBT_API EGLBoolean eglMakeCurrent(EGLDisplay dpy, EGLSurface d, EGLSurface r, EGLContext c)
 {
-    (void)dpy; (void)d; (void)r; (void)c;
+    if ((uintptr_t)d > 1 || (uintptr_t)r > 1) {
+        guest_window *w = find_window(d, 1);
+        if (dpy != ONE) { set_error(0x3008); return 0; }
+        if (!w) { set_error(0x300D); return 0; }
+        if (d != r || c != ONE) { set_error(0x3009); return 0; }
+        nbt_self()->window_surface = w->surface;
+    } else {
+        nbt_self()->window_surface = 0;
+    }
     nbt_flush_if_ready();
     return 1;
 }
@@ -96,10 +222,13 @@ NBT_API EGLBoolean eglQuerySurface(EGLDisplay dpy, EGLSurface surf, EGLint attr,
     EGLint w, h;
     surface_size(&w, &h);
     if ((uintptr_t)surf > 1) {
-        uint32_t wh[2];
-        memcpy(wh, surf, 8);
-        w = (EGLint)wh[0] > 0 ? (EGLint)wh[0] : 800;
-        h = (EGLint)wh[1] > 0 ? (EGLint)wh[1] : 480;
+        guest_window *window = find_window(surf, 1);
+        if (dpy != ONE) { set_error(0x3008); return 0; }
+        if (!window) { set_error(0x300D); return 0; }
+        if (!value) { set_error(0x300C); return 0; }
+        if (attr != 0x3057 && attr != 0x3056) { set_error(0x3004); return 0; }
+        w = window->w;
+        h = window->h;
     }
     EGLint v = 0;
     if (attr == 0x3057) v = w;
@@ -110,7 +239,15 @@ NBT_API EGLBoolean eglQuerySurface(EGLDisplay dpy, EGLSurface surf, EGLint attr,
 
 NBT_API EGLBoolean eglSwapBuffers(EGLDisplay dpy, EGLSurface surf)
 {
-    (void)dpy; (void)surf;
+    if ((uintptr_t)surf > 1) {
+        guest_window *w = find_window(surf, 1);
+        if (dpy != ONE) { set_error(0x3008); return 0; }
+        if (!w) { set_error(0x300D); return 0; }
+        if (nbt_self()->window_surface != w->surface) { set_error(0x3002); return 0; }
+        if (!window_call(NBT_WINDOW_PRESENT, &w->surface, 1)) { set_error(0x300D); return 0; }
+        return 1;
+    }
+    if (nbt_self()->window_surface) { set_error(0x300D); return 0; }
 #ifdef NBT_EXPERIMENTAL_NATIVE
     nbt_sports_tick();
 #endif
@@ -131,16 +268,48 @@ NBT_API EGLBoolean eglSwapInterval(EGLDisplay dpy, EGLint i) { (void)dpy; (void)
 
 NBT_API EGLint eglGetError(void)
 {
-    EGLint e = g_egl_error;
-    g_egl_error = 0x3000;
-    return e;
+    nbt_thread *t = nbt_self();
+    EGLint e = t->egl_error;
+    t->egl_error = 0;
+    return e ? e : 0x3000;
 }
 
-NBT_API EGLBoolean eglTerminate(EGLDisplay dpy) { (void)dpy; nbt_flush_if_ready(); return 1; }
-NBT_API EGLBoolean eglReleaseThread(void) { nbt_flush_if_ready(); return 1; }
+NBT_API EGLBoolean eglTerminate(EGLDisplay dpy)
+{
+    if (owns_windows()) {
+        if (dpy != ONE) { set_error(0x3008); return 0; }
+        nbt_self()->window_surface = 0;
+        for (unsigned i = 0; i < NBT_WINDOW_LIMIT; ++i) {
+            guest_window *w = &g_windows[i];
+            if (w->surface && !window_call(NBT_WINDOW_DESTROY, &w->surface, 1)) {
+                set_error(0x300D);
+                return 0;
+            }
+            memset(w, 0, sizeof *w);
+        }
+        nbt_self()->window_provider = 0;
+        __sync_lock_release(&g_window_owner);
+    }
+    nbt_flush_if_ready();
+    return 1;
+}
+NBT_API EGLBoolean eglReleaseThread(void) { nbt_self()->window_surface = 0; nbt_flush_if_ready(); return 1; }
 NBT_API EGLBoolean eglWaitGL(void) { nbt_flush_if_ready(); return 1; }
 NBT_API EGLBoolean eglWaitNative(EGLint engine) { (void)engine; nbt_flush_if_ready(); return 1; }
-NBT_API EGLBoolean eglDestroySurface(EGLDisplay dpy, EGLSurface s) { (void)dpy; (void)s; nbt_flush_if_ready(); return 1; }
+NBT_API EGLBoolean eglDestroySurface(EGLDisplay dpy, EGLSurface s)
+{
+    if ((uintptr_t)s > 1) {
+        guest_window *w = find_window(s, 1);
+        if (dpy != ONE) { set_error(0x3008); return 0; }
+        if (!w) { set_error(0x300D); return 0; }
+        if (nbt_self()->window_surface == w->surface) { set_error(0x3002); return 0; }
+        if (!window_call(NBT_WINDOW_DESTROY, &w->surface, 1)) { set_error(0x300D); return 0; }
+        w->surface = 0;
+        return 1;
+    }
+    nbt_flush_if_ready();
+    return 1;
+}
 NBT_API EGLBoolean eglDestroyContext(EGLDisplay dpy, EGLContext c) { (void)dpy; (void)c; nbt_flush_if_ready(); return 1; }
 
 NBT_API EGLBoolean eglBindAPI(EGLenum api)
@@ -209,7 +378,12 @@ NBT_API EGLuint64NV eglGetSystemTimeNV(void)
 
 NBT_API EGLDisplay eglGetCurrentDisplay(void) { return ONE; }
 NBT_API EGLContext eglGetCurrentContext(void) { return ONE; }
-NBT_API EGLSurface eglGetCurrentSurface(EGLint which) { (void)which; return ONE; }
+NBT_API EGLSurface eglGetCurrentSurface(EGLint which)
+{
+    (void)which;
+    uint32_t id = nbt_self()->window_surface;
+    return id ? window_handle(id, 1) : ONE;
+}
 
 NBT_API EGLImageKHR eglCreateImageKHR(EGLDisplay d, EGLContext c, EGLenum t, EGLClientBuffer b, const EGLint *a)
 {

@@ -70,6 +70,9 @@ static const proc_entry g_procs[] = {
 NBT_API void *eglGetProcAddress(const char *name)
 {
     if (name) {
+        if (strcmp(name, "nbtCreateWindow") == 0) return (void *)nbtCreateWindow;
+        if (strcmp(name, "nbtPlaceWindow") == 0) return (void *)nbtPlaceWindow;
+        if (strcmp(name, "nbtDestroyWindow") == 0) return (void *)nbtDestroyWindow;
         for (size_t i = 0; i < sizeof g_procs / sizeof g_procs[0]; i++)
             if (strcmp(g_procs[i].name, name) == 0) return (void *)g_procs[i].fn;
     }

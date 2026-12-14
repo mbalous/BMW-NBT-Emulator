@@ -129,6 +129,46 @@ def test_invalid(workdir):
     check(rc == 0 and "Invalid graphics record: op=41 len=0" in err and "client disconnected after 0 frames" in err,
           "invalid record ends session with exit 0")
 
+def test_native_windows(workdir):
+    create, select, present, place, destroy = range(201, 206)
+    start = call(1, 16, 8) + call(104, 0x4e425457)
+    start += call(create, 1, 16, 8) + call(create, 2, 4, 4)
+    start += call(place, 1, 0, 0, 0, 1) + call(place, 2, -1, 2, 1, 1)
+
+    def paint(window, rgba):
+        return (rec(119, 4242) + rec(select, window) + rec(3, *rgba) +
+                rec(4, 0x4000) + rec(present, window))
+
+    start += paint(1, (0., 0., 1., 1.)) + paint(2, (1., 0., 0., 0.5))
+    start += paint(1, (0., 1., 0., 1.))
+    cases = (
+        (b"", (128, 127, 0), (0, 255, 0)),
+        (call(place, 2, 6, 2, 1, 1), (0, 255, 0), (128, 127, 0)),
+        (call(place, 2, -1, 2, -1, 1), (0, 255, 0), (0, 255, 0)),
+        (call(place, 2, -1, 2, 1, 0), (0, 255, 0), (0, 255, 0)),
+        (call(destroy, 2), (0, 255, 0), (0, 255, 0)),
+    )
+    for update, left, middle in cases:
+        rc, out, err = run_stdio(start + update, workdir)
+        _, _, pixels, _ = read_ppm(os.path.join(workdir, "frame.ppm"))
+        start_row = 16 * 3 * 2
+        check(rc == 0 and out == struct.pack("<16I", 1, *([0] * 15)) +
+              struct.pack("<I", 1) * (7 + bool(update)) and
+              pixels[start_row:start_row + 3] == bytes(left) and
+              pixels[start_row + 18:start_row + 21] == bytes(middle),
+              f"native composition update {update[12:16].hex() or 'present'} ({left}, {middle})")
+
+    reject = call(place, 2, 0, 0, 0, 1, pid=9999)
+    reject += call(destroy, 2) + call(create, 2, 4, 4) + call(destroy, 2)
+    rc, out, err = run_stdio(start + reject + rec(119, 9999) + rec(select, 1) + rec(4, 0x4000), workdir)
+    check(rc == 0 and out[-16:] == struct.pack("<4I", 0, 1, 0, 0) and
+          "Invalid graphics window selection" in err, "window ownership, stale IDs, and invalid target")
+    for bad in (call(create, 0, 1, 1), call(create, 1, 2049, 1),
+                call(place, 1, -8193, 0, 0, 1), call(place, 1, 0, 0, 0, 2),
+                call(present, 0), call(destroy, 1, 0)):
+        rc, _, err = run_stdio(call(1, 16, 8) + bad, workdir)
+        check(rc == 0 and "Invalid graphics record" in err, f"malformed window record {bad[12:].hex()}")
+
 
 def test_video(workdir):
     rc, out, err = run_stdio(call(1, 32, 32) + call(122, 0), workdir)
@@ -194,6 +234,7 @@ def main():
         test_stdio_session(d)
         test_flip(d)
         test_invalid(d)
+        test_native_windows(d)
         test_video(d)
         test_144_without_config(d)
         test_socket(d)

@@ -2,6 +2,7 @@
  * nbt-glhost-v2 (bridge v2, host): ANGLE/EGL setup, per-client contexts, opcode execution and replies.
  */
 #include "glh.h"
+#include "../window_protocol.h"
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
 #include <stdio.h>
@@ -17,6 +18,7 @@ typedef GLboolean (GL_APIENTRY *unmap_fn)(GLenum);
 
 typedef struct client {
     uint32_t pid;
+    uint32_t last_window_id;
     EGLContext ctx;
     EGLSurface surf;
     GLuint *names;            /* guest name -> GL object */
@@ -26,6 +28,14 @@ typedef struct client {
     uint32_t active_prog;     /* guest name of the program in use (for blend) */
     uint8_t *attr_copy[16];   /* client-side vertex data (op 128) */
 } client;
+
+typedef struct {
+    client *owner;
+    uint32_t id;
+    EGLSurface surf;
+    int w, h, x, y, z, visible, presented;
+    uint8_t *pixels;
+} window;
 
 typedef struct cache_entry {
     int used;
@@ -48,9 +58,13 @@ static struct {
     int nclients;
     client *cur;
     uint32_t cur_pid, req_pid;
+    uint32_t req_window;
+    EGLSurface bound;
     client *primary;
     uint32_t frames;
     uint8_t *readback;
+    uint8_t *base;
+    window windows[NBT_WINDOW_LIMIT];
     const char *frame_path;
     int dump_clients, trace;
     const char *shader_dir;
@@ -135,22 +149,24 @@ static void ensure_window(int32_t w, int32_t h)
     R.have_window = 1;
     R.readback = (uint8_t *)malloc((size_t)w * (size_t)h * 4);
     if (!R.readback) die(1);
+    R.base = (uint8_t *)xcalloc((size_t)w * (size_t)h, 4);
+    R.bound = R.initial.surf;
     glh_log("glhost: window %dx%d, GLES = %s | %s", w, h,
             (const char *)glGetString(GL_VERSION), (const char *)glGetString(GL_RENDERER));
     glViewport(0, 0, w, h);
     glClearColor(0.05f, 0.05f, 0.10f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
     glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, R.readback);
+    memcpy(R.base, R.readback, (size_t)w * (size_t)h * 4);
     glh_publish_async(&R.readback, w, h, R.frame_path);
     eglSwapBuffers(R.dpy, R.initial.surf);
 }
 
-static void select_client(void)
+static int select_client(void)
 {
-    if (R.req_pid == R.cur_pid) return;
     ensure_window(0, 0);
-    client *c = NULL;
-    for (int i = 0; i < R.nclients; i++)
+    client *c = R.req_pid == R.cur_pid ? R.cur : NULL;
+    for (int i = 0; !c && i < R.nclients; i++)
         if (R.clients[i]->pid == R.req_pid) { c = R.clients[i]; break; }
     if (!c) {
         if (R.nclients >= MAX_CLIENTS) {
@@ -167,9 +183,20 @@ static void select_client(void)
         client_tables(c);
         R.clients[R.nclients++] = c;
     }
-    if (!eglMakeCurrent(R.dpy, c->surf, c->surf, c->ctx)) die(1);
+    EGLSurface target = c->surf;
+    if (R.req_window) {
+        target = EGL_NO_SURFACE;
+        for (int i = 0; i < NBT_WINDOW_LIMIT; ++i) {
+            window *w = &R.windows[i];
+            if (w->owner == c && w->id == R.req_window) { target = w->surf; break; }
+        }
+        if (target == EGL_NO_SURFACE) return 0;
+    }
+    if (target != R.bound && !eglMakeCurrent(R.dpy, target, target, c->ctx)) die(1);
+    R.bound = target;
     R.cur = c;
     R.cur_pid = R.req_pid;
+    return 1;
 }
 
 /* ------------------------------------------------------------------ replies */
@@ -249,6 +276,106 @@ static uint8_t *read_pixels_packed(int32_t x, int32_t y, int32_t w, int32_t h)
     glReadPixels(x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, buf);
     glPixelStorei(GL_PACK_ALIGNMENT, pack);
     return buf;
+}
+
+static int window_order(const window *a, const window *b)
+{
+    if (a->z != b->z) return a->z < b->z;
+    if (a->owner->pid != b->owner->pid) return a->owner->pid < b->owner->pid;
+    return a->id < b->id;
+}
+
+static void publish_windows(void)
+{
+    window *layers[NBT_WINDOW_LIMIT];
+    int count = 0;
+    for (int i = 0; i < NBT_WINDOW_LIMIT; ++i) {
+        window *w = &R.windows[i];
+        if (!w->owner || !w->visible || !w->presented) continue;
+        int j = count++;
+        while (j > 0 && window_order(w, layers[j - 1])) {
+            layers[j] = layers[j - 1];
+            --j;
+        }
+        layers[j] = w;
+    }
+    memcpy(R.readback, R.base, (size_t)R.w * (size_t)R.h * 4);
+    for (int i = 0; i < count; ++i) {
+        const window *w = layers[i];
+        int left = w->x < 0 ? 0 : w->x, right = w->x + w->w;
+        int top = w->y < 0 ? 0 : w->y, bottom = w->y + w->h;
+        if (right > R.w) right = R.w;
+        if (bottom > R.h) bottom = R.h;
+        for (int y = top; y < bottom && left < right; ++y) {
+            const uint8_t *src = w->pixels + 4 * ((size_t)(w->h - 1 - (y - w->y)) * w->w + (left - w->x));
+            uint8_t *dst = R.readback + 4 * ((size_t)(R.h - 1 - y) * R.w + left);
+            for (int x = left; x < right; ++x, src += 4, dst += 4) {
+                unsigned alpha = src[3];
+                for (int k = 0; k < 3; ++k)
+                    dst[k] = (uint8_t)((src[k] * alpha + dst[k] * (255 - alpha) + 127) / 255);
+                dst[3] = 255;
+            }
+        }
+    }
+    glh_publish_async(&R.readback, R.w, R.h, R.frame_path);
+}
+
+static void release_window(window *w)
+{
+    eglDestroySurface(R.dpy, w->surf);
+    free(w->pixels);
+    memset(w, 0, sizeof *w);
+}
+
+static uint32_t window_command(uint32_t op, const uint8_t *p)
+{
+    uint32_t id = rd_u32(p);
+    window *w = NULL, *empty = NULL;
+    for (int i = 0; i < NBT_WINDOW_LIMIT; ++i) {
+        window *slot = &R.windows[i];
+        if (slot->owner == R.cur && slot->id == id) w = slot;
+        if (!slot->owner && !empty) empty = slot;
+    }
+    if (op == NBT_WINDOW_CREATE) {
+        if (w || !empty || id <= R.cur->last_window_id) return 0;
+        int width = rd_i32(p + 4), height = rd_i32(p + 8);
+        const EGLint attr[] = { EGL_WIDTH, width, EGL_HEIGHT, height, EGL_NONE };
+        uint8_t *pixels = (uint8_t *)malloc((size_t)width * height * 4);
+        if (!pixels) return 0;
+        EGLSurface surf = eglCreatePbufferSurface(R.dpy, R.cfg, attr);
+        if (surf == EGL_NO_SURFACE) {
+            glh_log("Window allocation failed: EGL error 0x%x", (unsigned)eglGetError());
+            free(pixels);
+            return 0;
+        }
+        *empty = (window){.owner = R.cur, .id = id, .surf = surf, .w = width, .h = height, .pixels = pixels};
+        R.cur->last_window_id = id;
+        return 1;
+    }
+    if (!w) return 0;
+    if (op == NBT_WINDOW_PRESENT) {
+        if (R.bound != w->surf) return 0;
+        GLint fbo = 0;
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
+        if (fbo) glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        memcpy(w->pixels, read_pixels_packed(0, 0, w->w, w->h), (size_t)w->w * w->h * 4);
+        if (fbo) glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)fbo);
+        w->presented = 1;
+        if (w->visible) publish_windows();
+    } else if (op == NBT_WINDOW_PLACE) {
+        int redraw = w->presented && (w->visible || rd_u32(p + 16));
+        w->x = rd_i32(p + 4);
+        w->y = rd_i32(p + 8);
+        w->z = rd_i32(p + 12);
+        w->visible = (int)rd_u32(p + 16);
+        if (redraw) publish_windows();
+    } else {
+        if (R.bound == w->surf) return 0;
+        int redraw = w->visible && w->presented;
+        release_window(w);
+        if (redraw) publish_windows();
+    }
+    return 1;
 }
 
 static int excluded_pname(uint32_t p)
@@ -350,7 +477,7 @@ static int execute(uint32_t op, const uint8_t *p, uint32_t L)
     case 3: glClearColor(rd_f32(p), rd_f32(p + 4), rd_f32(p + 8), rd_f32(p + 12)); return RUN_ON;
     case 4: glClear(rd_u32(p)); return RUN_ON;
     case 5: {
-        if (!R.have_window) return RUN_ON;
+        if (!R.have_window || R.req_window) return RUN_ON;
         int main_target = !R.primary || R.cur == R.primary;
         if (main_target || R.dump_clients) {
             glReadPixels(0, 0, R.w, R.h, GL_RGBA, GL_UNSIGNED_BYTE, R.readback);
@@ -359,7 +486,14 @@ static int execute(uint32_t op, const uint8_t *p, uint32_t L)
                 snprintf(name, sizeof name, "nbt-client-%u.ppm", R.cur_pid);
                 glh_publish_sync(R.readback, R.w, R.h, name);
             }
-            if (main_target) glh_publish_async(&R.readback, R.w, R.h, R.frame_path);
+            if (main_target) {
+                memcpy(R.base, R.readback, (size_t)R.w * R.h * 4);
+                int overlay = 0;
+                for (int i = 0; i < NBT_WINDOW_LIMIT; ++i)
+                    overlay |= R.windows[i].visible && R.windows[i].presented;
+                if (overlay) publish_windows();
+                else glh_publish_async(&R.readback, R.w, R.h, R.frame_path);
+            }
         }
         eglSwapBuffers(R.dpy, c->surf);
         uint32_t n = ++R.frames;
@@ -549,7 +683,8 @@ static int execute(uint32_t op, const uint8_t *p, uint32_t L)
     }
     case 104: {
         GLint v[16] = { 0 };
-        if (!excluded_pname(rd_u32(p))) glGetIntegerv(rd_u32(p), v);
+        if (rd_u32(p) == NBT_WINDOW_QUERY) v[0] = NBT_WINDOW_VERSION;
+        else if (!excluded_pname(rd_u32(p))) glGetIntegerv(rd_u32(p), v);
         return reply(v, 64) ? END_SILENT : RUN_ON;
     }
     case 105: { GLenum e = glGetError(); uint32_t v = e; return reply(&v, 4) ? END_SILENT : RUN_ON; }
@@ -596,7 +731,12 @@ static int execute(uint32_t op, const uint8_t *p, uint32_t L)
         die(4);
         return END_SILENT;
     }
-    case 119: R.req_pid = rd_u32(p); return RUN_ON;
+    case 119: R.req_pid = rd_u32(p); R.req_window = 0; return RUN_ON;
+    case NBT_WINDOW_SELECT: R.req_window = rd_u32(p); return RUN_ON;
+    case NBT_WINDOW_CREATE: case NBT_WINDOW_PRESENT: case NBT_WINDOW_PLACE: case NBT_WINDOW_DESTROY: {
+        uint32_t ack = window_command(op, p);
+        return reply(&ack, 4) ? END_SILENT : RUN_ON;
+    }
     case 120: case 131: {
         int32_t w = rd_i32(p + 8), h = rd_i32(p + 12);
         uint8_t *px = read_pixels_packed(rd_i32(p), rd_i32(p + 4), w, h);
@@ -748,7 +888,8 @@ static int execute(uint32_t op, const uint8_t *p, uint32_t L)
 static int needs_client(uint32_t op)
 {
     switch (op) {
-    case 144: case 119: case 122: case 126: case 127: case 134: case 135: case 136: case 137: return 0;
+    case 144: case 119: case NBT_WINDOW_SELECT:
+    case 122: case 126: case 127: case 134: case 135: case 136: case 137: return 0;
     default: return 1;
     }
 }
@@ -799,13 +940,36 @@ int glh_render_session(glh_channel *ch)
             break;
         }
         if (op == 1) ensure_window(rd_i32(payload), rd_i32(payload + 4));
-        if (needs_client(op)) select_client();
+        if (needs_client(op) && !select_client()) {
+            glh_log("Invalid graphics window selection: pid=%u id=%u", R.req_pid, R.req_window);
+            end = END_BREAK;
+            break;
+        }
         end = execute(op, payload, len);
     }
     free(payload);
 
     if (end == END_BREAK) glh_log("glhost: client disconnected after %u frames", R.frames);
     glh_publish_shutdown();
+    if (R.have_window) {
+        eglMakeCurrent(R.dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        for (int i = 0; i < NBT_WINDOW_LIMIT; ++i)
+            if (R.windows[i].owner) release_window(&R.windows[i]);
+        eglTerminate(R.dpy);
+    }
+    for (int i = -1; i < R.nclients; ++i) {
+        client *c = i < 0 ? &R.initial : R.clients[i];
+        for (int j = 0; j < 16; ++j) free(c->attr_copy[j]);
+        free(c->names);
+        free(c->shader_mode);
+        free(c->prog_mode);
+        free(c->prog_frag);
+        if (i >= 0) free(c);
+    }
+    for (int i = 0; i < CACHE_SLOTS; ++i) free(R.cache[i].pixels);
+    free(R.base);
+    free(R.readback);
+    free(R.scratch);
     if (R.dma_attached) {
         glh_dma_signal_stop(&R.dma);
         glh_log("GLHOST_DMA_COUNTS rx=%llu tx=%llu", (unsigned long long)R.dma.bytes_read,

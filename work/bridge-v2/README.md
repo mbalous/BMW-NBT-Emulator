@@ -45,6 +45,44 @@ Install prerequisites from [the Linux guide](../../docs/LINUX.md).
 The shared viewer selects this renderer for the current DMA profile; older
 Windows renderers remain separate legacy profiles.
 
+## Emulator-owned EGL windows
+
+From `work/bridge-v2`, run `python build.py window-profile` to build a matched
+guest IFS and host renderer from your local original firmware profile. Use
+`python build.py window-profile --native` for the integrated profile. The viewer
+automatically uses the pair for the corresponding profile; no extra viewer
+flag is needed. The build leaves both source images and the shipped bridge
+untouched. To roll back or rebuild, move the generated platform directory out
+of `outputs/native-windows/{original,integrated}/{linux,windows}`.
+
+Guest code obtains these emulator-only functions via `eglGetProcAddress`:
+
+```c
+void *nbtCreateWindow(int width, int height);
+unsigned nbtPlaceWindow(void *window, int x, int y, int z, unsigned visible);
+unsigned nbtDestroyWindow(void *window);
+```
+
+Create a native handle, pass it to `eglCreateWindowSurface` with the bridge
+config and no attributes, then bind it as both the draw and read surface with
+`eglMakeCurrent`. Each window has its own backing surface but shares the
+process's GL context and GL state. `eglQuerySurface` supports width and height.
+`eglSwapBuffers` commits the window's RGBA pixels; windows start hidden until
+placed with `visible=1`. The origin is top-left, pixels outside the output are
+clipped, and straight alpha is blended over the last legacy frame. Higher `z`
+is above lower `z`; ties use ascending guest PID then surface creation order.
+Move, hide and destroy updates don't need another lower-window draw.
+
+Use the API from one owner thread per guest process. Unbind before destroying
+a current surface; destroy the EGL surface before destroying its native
+handle. Call `eglTerminate` on the owner thread to release all its windows.
+The host limits the session to eight windows, each at most 2048 by 2048.
+Window creation fails with `EGL_BAD_MATCH` if the renderer lacks the extension;
+legacy pbuffer rendering does not require the extension.
+
+These are emulator-owned handles, not BMW WAL/KDWindow handles. This does not
+run stock VideoApp or Cinemo, nor prove ordering on a physical NBT.
+
 ## Tests
 
 ```sh
@@ -66,17 +104,34 @@ python tests/test_host_e2e.py       # Needs a working EGL display / Windows ANGL
 * `test_host_e2e.py` runs the real native renderer in stdio mode and socket mode: getters and
   reply sizes, op 138 on indices `[2, 7, 1]` → 7, hidden `glGetBufferParameteriv` error parity,
   `glReadPixels`, PPM flip/size/atomic replace, invalid record, video record → exit 3, op 144 without
-  config → ack 0 without the disconnect line, `control_eof=1 control_joined=1`, line ordering.
+  config → ack 0 without the disconnect line, `control_eof=1 control_joined=1`, line ordering,
+  and native-window validation and composition.
 
 These bridge-only checks do not start QEMU or the HMI. The parity capture test
 of spec §6.1 requires inputs outside the clean-room boundary.
+
+To boot the native-window fixture on Linux, run from the repository root
+after building the window profile. Use a QNX 6.5 x86 C++ cross-compiler:
+
+```sh
+profile=outputs/native-windows/original/linux
+python work/bridge-v2/tests/test_native_windows_qnx.py \
+  --compiler /path/to/i486-pc-nto-qnx6.5.0-g++ \
+  --image "$profile/boot.ifs" --renderer "$profile/nbt-glhost-v2" \
+  --output outputs/native-window-check
+```
+
+The fixture boots a disposable image and checks eight complete frames for
+animation, clipping, alpha, move, reorder, hide, re-show and destroy. Linux
+QNX rendering has been verified; Windows ANGLE runtime has not.
 
 ## Design notes
 
 Guest (`guest/`):
 
 * `link.c` — per-thread state behind one `pthread_key` (created once with a CAS state machine,
-  freed by the key destructor); record = 20-byte prefix `[119,4,pid,op,L]` + payload, built in a
+  freed by the key destructor); record = PID prefix `[119,4,pid]`, optional window selector,
+  and `[op,L]` + payload, built in a
   per-thread growable buffer; one global spin lock (`usleep(1000)` between attempts); one 64 KiB
   batch flushed per the §2.3 rules; synchronous records keep the lock until the whole reply has
   been read. Lazy transport init with a 0→1→2 state machine.

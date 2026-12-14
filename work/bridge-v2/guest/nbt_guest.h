@@ -142,8 +142,11 @@ typedef struct nbt_attr {
 } nbt_attr;
 
 typedef struct nbt_thread {
-    uint8_t *rec;            /* record under construction (20-byte prefix + payload) */
+    uint8_t *rec;            /* record under construction */
     uint32_t rec_cap, rec_len, rec_end, rec_op;
+    uint32_t window_surface;
+    int window_provider;
+    int32_t egl_error;
     uint32_t array_buf, element_buf;
     nbt_attr attr[NBT_MAX_ATTR];
     int io_ready;
@@ -163,5 +166,10 @@ void nbt_send_simple(uint32_t op, int n, ...);                       /* n u32 fi
 
 /* gles.c (used by EGL side) */
 void nbt_gl_finish_internal(void);
+
+/* Emulator window provider, exposed only through eglGetProcAddress. */
+void *nbtCreateWindow(int width, int height);
+uint32_t nbtPlaceWindow(void *window, int x, int y, int z, uint32_t visible);
+uint32_t nbtDestroyWindow(void *window);
 
 #endif
