@@ -125,12 +125,12 @@ jobs:
       - name: Run cppcheck
         if: '!cancelled() && steps.database.outcome == ''success'''
         run: |
-          defines=()
+          options=()
           if [[ "$TARGET" == windows ]]; then
-            defines=(-D_WIN32=1 -D_WIN64=1 -D__MINGW32__=1 -D__MINGW64__=1 -D__x86_64__=1)
+            options=(--inline-suppr -D_WIN32=1 -D_WIN64=1 -D__MINGW32__=1 -D__MINGW64__=1 -D__x86_64__=1)
           fi
           python .github/scripts/run.py 300 cppcheck cppcheck --project=compile_commands.json \
-            --platform="$CPPCHECK_PLATFORM" "${defines[@]}" \
+            --platform="$CPPCHECK_PLATFORM" "${options[@]}" \
             --enable=warning,performance,portability --xml --xml-version=2 --output-file=ci-logs/cppcheck.xml
           python .github/scripts/run.py 30 cppcheck-report python .github/scripts/check-cppcheck.py \
             ci-logs/cppcheck.xml compile_commands.json ci-logs/cppcheck.log
