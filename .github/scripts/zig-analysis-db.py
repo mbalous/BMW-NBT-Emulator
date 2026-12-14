@@ -48,7 +48,7 @@ def frontend_options(zig, flags, source):
     return lines[0]
 
 
-def analyzer_flags(frontend, flags):
+def analyzer_flags(frontend, flags, zig_headers, clang_headers):
     target = frontend[frontend.index("-triple") + 1]
     cpu = frontend[frontend.index("-target-cpu") + 1]
     options = ["-target", target, f"-march={cpu}", "-nostdinc"]
@@ -59,8 +59,12 @@ def analyzer_flags(frontend, flags):
             # Use explicit -I for both analyzers; Cppcheck's importer does not
             # consistently consume -isystem from compile databases.
             if arg in ("-I", "-isystem"):
-                if Path(value).is_dir():
-                    options.append(f"-I{Path(value).resolve()}")
+                include = Path(value).resolve()
+                # Builtins must match the analyzer's Clang version, not Zig's.
+                if include == zig_headers:
+                    include = clang_headers
+                if include.is_dir():
+                    options.append(f"-I{include}")
             elif arg in ("-D", "-U"):
                 options.append(f"{arg}{value}")
             else:
@@ -79,10 +83,18 @@ def analyzer_flags(frontend, flags):
 
 def database(target, commands):
     entries = []
+    clang_headers = Path(subprocess.check_output(
+        ["clang-18", "-print-resource-dir"], text=True).strip(), "include").resolve()
+    if not clang_headers.is_dir():
+        raise FileNotFoundError(f"Clang builtin headers not found: {clang_headers}")
+    zig_headers = Path(commands[0][0]).parent.joinpath("lib", "include").resolve()
     for command in commands:
         flags, sources = compile_inputs(command)
         # All sources in this build invocation share one preprocessing configuration.
-        options = analyzer_flags(frontend_options(command[0], flags, sources[0]), flags)
+        options = analyzer_flags(frontend_options(command[0], flags, sources[0]), flags,
+                                 zig_headers, clang_headers)
+        if f"-I{clang_headers}" not in options:
+            raise ValueError(f"Zig builtin include directory missing for {target}: {zig_headers}")
         target_triple = options[1]
         if target == "windows":
             if not target_triple.startswith("x86_64-") or "-windows-" not in target_triple:

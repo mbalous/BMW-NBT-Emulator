@@ -127,12 +127,13 @@ jobs:
         run: |
           defines=()
           if [[ "$TARGET" == windows ]]; then
-            defines=(-D_WIN32=1 -D_WIN64=1 -D__MINGW32__=1 -D__MINGW64__=1)
+            defines=(-D_WIN32=1 -D_WIN64=1 -D__MINGW32__=1 -D__MINGW64__=1 -D__x86_64__=1)
           fi
           python .github/scripts/run.py 300 cppcheck cppcheck --project=compile_commands.json \
             --platform="$CPPCHECK_PLATFORM" "${defines[@]}" \
             --enable=warning,performance,portability --xml --xml-version=2 --output-file=ci-logs/cppcheck.xml
-          python .github/scripts/run.py 30 cppcheck-report python .github/scripts/check-cppcheck.py ci-logs/cppcheck.xml
+          python .github/scripts/run.py 30 cppcheck-report python .github/scripts/check-cppcheck.py \
+            ci-logs/cppcheck.xml compile_commands.json ci-logs/cppcheck.log
       - name: Upload static diagnostics
         if: '!cancelled()'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

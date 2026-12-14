@@ -78,6 +78,7 @@ jobs:
         id: harness
         run: python .github/scripts/run.py 600 build-ring python work/bridge-v2/build.py tests
       - name: Run instrumented ring contract
+        id: ring_test
         if: '!cancelled() && steps.harness.outcome == ''success'''
         run: python .github/scripts/run.py 180 ring work/bridge-v2/tests/ring_harness
       - name: Build instrumented renderer
@@ -85,8 +86,16 @@ jobs:
         if: '!cancelled() && steps.dependencies.outcome == ''success'''
         run: python .github/scripts/run.py 600 build-renderer python work/bridge-v2/build.py host
       - name: Run instrumented renderer E2E
+        id: renderer_test
         if: '!cancelled() && steps.renderer.outcome == ''success'''
         run: python .github/scripts/run.py 300 renderer xvfb-run -a python work/bridge-v2/tests/test_host_e2e.py
+      - name: Summarize advisory results
+        if: '!cancelled() && matrix.mode == ''thread'''
+        env:
+          RING: ${{ steps.ring_test.outcome }}
+          RENDERER: ${{ steps.renderer_test.outcome }}
+        run: |
+          printf '\n- DMA ring: %s\n- Renderer E2E: %s\n' "$RING" "$RENDERER" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload sanitizer diagnostics
         if: '!cancelled()'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

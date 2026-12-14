@@ -90,10 +90,9 @@ def ring_sources():
 
 def windows_command(out, tests=False):
     if tests:
-        args = ["-I", os.path.join(ROOT, "host"), "-I", os.path.join(ANGLE, "include"),
-                *ring_sources(), "-lkernel32"]
-    else:
-        args = [*[os.path.join(ROOT, "host", s) for s in HOST_SOURCES], *host_link_inputs()]
+        return [zig_path(), "cc", *HOST_FLAGS, "-I", os.path.join(ROOT, "host"),
+                "-I", os.path.join(ANGLE, "include"), "-o", out, *ring_sources(), "-lkernel32"]
+    args = [*[os.path.join(ROOT, "host", s) for s in HOST_SOURCES], *host_link_inputs()]
     return [zig_path(), "cc", *HOST_FLAGS, "-o", out, *args]
 
 
