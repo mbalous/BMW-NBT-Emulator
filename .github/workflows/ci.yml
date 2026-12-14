@@ -46,6 +46,7 @@ jobs:
             /requirements*.txt
             /outputs/NBT_emulation_research/boot_experiment.py
             /work/bridge-v2/build.py
+            /work/bridge-v2/*.h
             /work/bridge-v2/guest/*.c
             /work/bridge-v2/guest/*.h
             /work/bridge-v2/host/*.c

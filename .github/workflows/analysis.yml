@@ -2,7 +2,7 @@ name: CI analysis
 
 on:
   push:
-    branches: ['**']
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -45,7 +45,7 @@ jobs:
           retention-days: 7
 
   tidy:
-    name: Native static analysis (advisory findings)
+    name: Native static analysis
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -60,6 +60,7 @@ jobs:
             /.github/
             /tools/nbt_toolchain.py
             /work/bridge-v2/build.py
+            /work/bridge-v2/*.h
             /work/bridge-v2/host/*.c
             /work/bridge-v2/host/*.h
             /work/bridge-v2/tests/*.c
@@ -70,41 +71,26 @@ jobs:
       - name: Install native analysis dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang-18 clang-tidy-18 clang-tools-18 bear pkg-config libegl1-mesa-dev libgles2-mesa-dev
+          sudo apt-get install -y --no-install-recommends clang-18 clang-tidy-18 clang-tools-18 bear cppcheck pkg-config libegl1-mesa-dev libgles2-mesa-dev
           clang-tidy-18 --version
+          cppcheck --version
       - name: Capture actual renderer compilation
         run: python .github/scripts/run.py 600 capture-renderer bear --output compile_commands.json -- python work/bridge-v2/build.py host
       - name: Append actual ring harness compilation
         run: python .github/scripts/run.py 600 capture-ring bear --append --output compile_commands.json -- python work/bridge-v2/build.py tests
-      - name: Validate database and analysis configuration
-        run: |
-          python .github/scripts/prepare-tidy.py
-          clang-tidy-18 --verify-config --config-file=.github/clang-tidy.yml
-      - name: Analyze native source (advisory)
-        id: findings
-        continue-on-error: true
+      - name: Validate compilation database
+        id: database
+        run: python .github/scripts/prepare-tidy.py
+      - name: Validate clang-tidy configuration
+        run: clang-tidy-18 --verify-config --config-file=.github/clang-tidy.yml
+      - name: Run clang-tidy
         run: python .github/scripts/run.py 600 clang-tidy run-clang-tidy-18 -p . -config-file .github/clang-tidy.yml
-      - name: Reject analysis setup errors
-        if: '!cancelled() && steps.findings.outcome != ''skipped'''
-        env:
-          ANALYSIS_EXIT: ${{ steps.findings.outputs.exit_code }}
+      - name: Run cppcheck
+        if: '!cancelled() && steps.database.outcome == ''success'''
         run: |
-          case "$ANALYSIS_EXIT" in
-            0|1) ;;
-            *) echo "::error::Analysis did not finish normally (exit=$ANALYSIS_EXIT)"; exit 1 ;;
-          esac
-          test -f ci-logs/clang-tidy.log
-          if grep -E '\[clang-diagnostic-error\]|Traceback|error: (error reading|unable to|no input)' ci-logs/clang-tidy.log; then
-            echo '::error::clang-tidy could not analyze the captured commands'
-            exit 1
-          fi
-      - name: Summarize advisory outcome
-        if: '!cancelled()'
-        env:
-          OUTCOME: ${{ steps.findings.outcome }}
-        run: |
-          echo "### clang-tidy: $OUTCOME (findings are advisory)" >> "$GITHUB_STEP_SUMMARY"
-          echo 'Dependency installation, compilation capture, and configuration checks are blocking. Review the clang-tidy log for findings or analysis execution errors; neither is suppressed.' >> "$GITHUB_STEP_SUMMARY"
+          python .github/scripts/run.py 300 cppcheck cppcheck --project=compile_commands.json \
+            --enable=warning,performance,portability --xml --xml-version=2 --output-file=ci-logs/cppcheck.xml
+          python .github/scripts/run.py 30 cppcheck-report python .github/scripts/check-cppcheck.py ci-logs/cppcheck.xml
       - name: Upload static diagnostics
         if: '!cancelled()'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

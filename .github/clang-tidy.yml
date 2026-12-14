@@ -4,8 +4,14 @@ Checks: >
   -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,
   bugprone-sizeof-expression,
   bugprone-suspicious-memset-usage,
+  bugprone-suspicious-semicolon,
   bugprone-branch-clone,
   bugprone-integer-division
-WarningsAsErrors: '*'
-HeaderFilterRegex: 'work/bridge-v2/(host|tests)/'
+WarningsAsErrors: >
+  clang-analyzer-core.DivideZero,
+  clang-analyzer-core.NullDereference,
+  clang-analyzer-core.StackAddressEscape,
+  clang-analyzer-unix.Malloc,
+  clang-analyzer-unix.MismatchedDeallocator
+HeaderFilterRegex: 'work/bridge-v2/((host|tests)/|[^/]+\.h$)'
 SystemHeaders: false

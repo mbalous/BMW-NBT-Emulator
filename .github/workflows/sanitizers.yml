@@ -2,7 +2,7 @@ name: Native sanitizers
 
 on:
   push:
-    branches: ['**']
+    branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -46,6 +46,7 @@ jobs:
             /.github/
             /tools/nbt_toolchain.py
             /work/bridge-v2/build.py
+            /work/bridge-v2/*.h
             /work/bridge-v2/host/*.c
             /work/bridge-v2/host/*.h
             /work/bridge-v2/tests/*.c
