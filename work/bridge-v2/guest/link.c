@@ -2,6 +2,7 @@
  * libnbtgl (bridge v2, guest): per-thread state, global lock, 64 KiB batch, record framing, lazy init, _fini.
  */
 #include "nbt_guest.h"
+#include "../window_protocol.h"
 
 #define BATCH_BYTES 65536u
 #define PREFIX_BYTES 20u
@@ -113,7 +114,8 @@ static void put_raw(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
 void nbt_rec_begin(nbt_thread *t, uint32_t op, uint32_t len)
 {
     if (len > NBT_MAX_PAYLOAD) abort();
-    uint32_t need = PREFIX_BYTES + len;
+    uint32_t prefix = PREFIX_BYTES + (t->window_surface ? 12 : 0);
+    uint32_t need = prefix + len;
     if (need > t->rec_cap) {
         uint32_t cap = t->rec_cap ? t->rec_cap : 256;
         while (cap < need) cap = cap * 2 > cap ? cap * 2 : need;
@@ -125,9 +127,14 @@ void nbt_rec_begin(nbt_thread *t, uint32_t op, uint32_t len)
     put_raw(t->rec + 0, 119u);
     put_raw(t->rec + 4, 4u);
     put_raw(t->rec + 8, (uint32_t)getpid());
-    put_raw(t->rec + 12, op);
-    put_raw(t->rec + 16, len);
-    t->rec_len = PREFIX_BYTES;
+    if (t->window_surface) {
+        put_raw(t->rec + 12, NBT_WINDOW_SELECT);
+        put_raw(t->rec + 16, 4u);
+        put_raw(t->rec + 20, t->window_surface);
+    }
+    put_raw(t->rec + prefix - 8, op);
+    put_raw(t->rec + prefix - 4, len);
+    t->rec_len = prefix;
     t->rec_end = need;
     t->rec_op = op;
 }

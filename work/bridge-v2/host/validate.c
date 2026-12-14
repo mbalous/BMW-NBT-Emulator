@@ -2,6 +2,7 @@
  * nbt-glhost-v2 (bridge v2, host): record validation rules of section 5.7 (pure function, unit-testable).
  */
 #include "glh.h"
+#include "../window_protocol.h"
 
 #define NAME_LIMIT (1u << 20)
 #define MIB16 (16ull * 1024ull * 1024ull)
@@ -49,6 +50,18 @@ int glh_validate(uint32_t op, const uint8_t *p, uint32_t L)
     switch (op) {
     case 8: case 100: case 101:
         return L >= 8 && rd_u32(p) < NAME_LIMIT && rd_u32(p + 4) == L - 8;
+    case NBT_WINDOW_CREATE:
+        return L == 12 && rd_u32(p) != 0 &&
+               in_range(rd_i32(p + 4), 1, NBT_WINDOW_DIM_MAX) &&
+               in_range(rd_i32(p + 8), 1, NBT_WINDOW_DIM_MAX);
+    case NBT_WINDOW_SELECT:
+        return L == 4;
+    case NBT_WINDOW_PRESENT: case NBT_WINDOW_DESTROY:
+        return L == 4 && rd_u32(p) != 0;
+    case NBT_WINDOW_PLACE:
+        return L == 20 && rd_u32(p) != 0 && rd_u32(p + 16) <= 1 &&
+               in_range(rd_i32(p + 4), -NBT_WINDOW_POS_LIMIT, NBT_WINDOW_POS_LIMIT) &&
+               in_range(rd_i32(p + 8), -NBT_WINDOW_POS_LIMIT, NBT_WINDOW_POS_LIMIT);
     case 14:
         return L >= 12 && rd_u32(p + 8) == L - 12;
     case 15: case 50: case 78: case 79: {

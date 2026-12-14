@@ -38,6 +38,17 @@ WORKSPACE = HERE.parents[2]
 DEFAULT_IFS = WORKSPACE / "work/bridge-v2/ifs/walthread_keyboard_dma_v2_prio.ifs"
 NATIVE_IFS = WORKSPACE / "work/bridge-v2/ifs/walthread_keyboard_dma_v2_native.ifs"
 DEFAULT_RENDERER = host.renderer_path()
+
+
+def active_bridge_profile(native):
+    variant = "integrated" if native else "original"
+    folder = WORKSPACE / "outputs" / "native-windows" / variant / ("windows" if host.WINDOWS else "linux")
+    if folder.is_dir():
+        profile_renderer = folder / ("nbt-glhost-v2.exe" if host.WINDOWS else "nbt-glhost-v2")
+        return folder / "boot.ifs", profile_renderer
+    return (NATIVE_IFS if native else DEFAULT_IFS), DEFAULT_RENDERER
+
+
 # --legacy / --fast: the previous default DMA image (qemu-mhi2-derived bridge).
 LEGACY_IFS = WORKSPACE / "work/graphics-port/guest/walthread_keyboard_dma_navigation_hmi_probe_app12_trace_quiet.ifs"
 PREVIOUS_IFS = WORKSPACE / "work/graphics-port/guest/walthread_keyboard_batched_spin_navigation_hmi_probe_app12_trace_quiet.ifs"
@@ -48,11 +59,9 @@ NATIVE_CONTROLS = WORKSPACE / "work/graphics-port/native-controls"
 FAST_RENDERER = WORKSPACE / "work/graphics-port/host/nbt-glhost-dma-fast.exe"
 # Everything the default profile needs at run time. Firmware-derived items are
 # not in the public repository; the viewer refuses to start without them.
-DEFAULT_PROFILE_FILES = (
-    DEFAULT_IFS,                                                            # firmware image (v2)
+BRIDGE_PROFILE_DEPENDENCIES = (
     WORKSPACE / "outputs/NBT_emulation_research/btld_00001275/Intel/fs/sda2/appimage.ifs",  # firmware
     WORKSPACE / "work/graphics-port/host/shader-cache",                     # firmware-derived shaders
-    DEFAULT_RENDERER,
     *([host.ANGLE / "libEGL.dll", host.ANGLE / "libGLESv2.dll"] if host.WINDOWS else []),
 )
 STARTUP_SCREEN = WORKSPACE / "work/startup-analysis"
@@ -86,16 +95,14 @@ class LiveViewer:
         self.accelerator_requested = accelerator
         self.dma_transport = not software and not previous
         self.poll_ms = 16 if self.dma_transport else 33
-        if native:
-            self.source_ifs, self.renderer_path = NATIVE_IFS, DEFAULT_RENDERER
-        elif software or previous:
+        if software or previous:
             self.source_ifs, self.renderer_path = (SOFTWARE_IFS if software else PREVIOUS_IFS), None
         elif fast:
             self.source_ifs, self.renderer_path = LEGACY_IFS, FAST_RENDERER
         elif legacy:
             self.source_ifs, self.renderer_path = LEGACY_IFS, None
         else:
-            self.source_ifs, self.renderer_path = DEFAULT_IFS, DEFAULT_RENDERER
+            self.source_ifs, self.renderer_path = active_bridge_profile(native)
         self.messages = queue.Queue()
         self.stop_event = threading.Event()
         self.worker = None
@@ -908,7 +915,8 @@ def main():
         parser.error('Legacy profiles are Windows-only. Use --accelerator tcg with the current profile.')
     host.qemu_path()
     if not any((args.software, args.previous, args.fast, args.legacy)):
-        dependencies = [NATIVE_IFS if args.native and p == DEFAULT_IFS else p for p in DEFAULT_PROFILE_FILES]
+        profile_image, profile_renderer = active_bridge_profile(args.native)
+        dependencies = [profile_image, profile_renderer, *BRIDGE_PROFILE_DEPENDENCIES]
         missing = host.dependency_errors([*dependencies, host.qemu_path()])
         if missing:
             # RUN_NBT.cmd starts the viewer without a console: report in a window too.
