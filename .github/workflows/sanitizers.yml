@@ -1,0 +1,87 @@
+name: Native sanitizers
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      tsan:
+        description: Include advisory ThreadSanitizer diagnostics
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sanitizers-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: Sanitizers (${{ matrix.mode }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    continue-on-error: ${{ matrix.mode == 'thread' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: ${{ fromJSON(((github.event_name == 'workflow_dispatch' && inputs.tsan) || startsWith(github.ref, 'refs/heads/diagnostics/tsan/')) && '["address","thread"]' || '["address"]') }}
+    env:
+      GIT_LFS_SKIP_SMUDGE: '1'
+      CC: ${{ github.workspace }}/.github/scripts/cc-sanitize
+      NBT_SANITIZER: ${{ matrix.mode }}
+      LIBGL_ALWAYS_SOFTWARE: '1'
+      ASAN_OPTIONS: halt_on_error=1:symbolize=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+      TSAN_OPTIONS: halt_on_error=1:exitcode=66
+      ASAN_SYMBOLIZER_PATH: /usr/bin/llvm-symbolizer-18
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/
+            /tools/nbt_toolchain.py
+            /work/bridge-v2/build.py
+            /work/bridge-v2/host/*.c
+            /work/bridge-v2/host/*.h
+            /work/bridge-v2/tests/*.c
+            /work/bridge-v2/tests/*.h
+            /work/bridge-v2/tests/*.py
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Native instrumentation and software graphics
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang-18 llvm-18 pkg-config libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dri xvfb xauth
+          clang-18 --version
+      - name: Advisory diagnostic notice
+        if: matrix.mode == 'thread'
+        run: |
+          echo '### Advisory TSan diagnostic' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Race reports, unsupported fence modeling, and runtime setup errors require separate investigation. This job is not a merge gate.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Build instrumented ring harness
+        id: harness
+        run: python .github/scripts/run.py 600 build-ring python work/bridge-v2/build.py tests
+      - name: Run instrumented ring contract
+        if: '!cancelled() && steps.harness.outcome == ''success'''
+        run: python .github/scripts/run.py 180 ring work/bridge-v2/tests/ring_harness
+      - name: Build instrumented renderer
+        id: renderer
+        if: '!cancelled() && matrix.mode == ''address'''
+        run: python .github/scripts/run.py 600 build-renderer python work/bridge-v2/build.py host
+      - name: Run instrumented renderer E2E
+        if: '!cancelled() && steps.renderer.outcome == ''success'''
+        run: python .github/scripts/run.py 300 renderer xvfb-run -a python work/bridge-v2/tests/test_host_e2e.py
+      - name: Upload sanitizer diagnostics
+        if: '!cancelled()'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sanitizer-logs-${{ matrix.mode }}
+          path: ci-logs/
+          if-no-files-found: warn
+          retention-days: 7
