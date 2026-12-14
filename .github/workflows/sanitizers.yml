@@ -2,6 +2,10 @@ name: Native sanitizers
 
 on:
   workflow_call:
+    inputs:
+      mode:
+        type: string
+        default: address
     outputs:
       checks:
         description: Result of the required address and undefined-behavior sanitizer job
@@ -17,7 +21,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: sanitizers-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: sanitizers-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ inputs.mode || 'manual' }}
   cancel-in-progress: true
 
 jobs:
@@ -27,11 +31,10 @@ jobs:
     timeout-minutes: 20
     outputs:
       result: ${{ steps.passed.outputs.result }}
-    continue-on-error: ${{ matrix.mode == 'thread' }}
     strategy:
       fail-fast: false
       matrix:
-        mode: ${{ fromJSON((inputs.tsan || (github.workflow == 'Native sanitizers' && startsWith(github.ref, 'refs/heads/diagnostics/tsan/'))) && '["address","thread"]' || '["address"]') }}
+        mode: ${{ inputs.mode && fromJSON(format('["{0}"]', inputs.mode)) || fromJSON(inputs.tsan && '["address","thread"]' || '["address"]') }}
     env:
       GIT_LFS_SKIP_SMUDGE: '1'
       CC: ${{ github.workspace }}/.github/scripts/cc-sanitize
@@ -39,7 +42,7 @@ jobs:
       LIBGL_ALWAYS_SOFTWARE: '1'
       ASAN_OPTIONS: halt_on_error=1:symbolize=1
       UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-      TSAN_OPTIONS: halt_on_error=1:exitcode=66
+      TSAN_OPTIONS: halt_on_error=1:exitcode=66:log_path=${{ github.workspace }}/ci-logs/tsan
       ASAN_SYMBOLIZER_PATH: /usr/bin/llvm-symbolizer-18
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -60,6 +63,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Native instrumentation and software graphics
+        id: dependencies
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends clang-18 llvm-18 pkg-config libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dri xvfb xauth
@@ -70,6 +74,7 @@ jobs:
           echo '### Advisory TSan diagnostic' >> "$GITHUB_STEP_SUMMARY"
           echo 'Race reports, unsupported fence modeling, and runtime setup errors require separate investigation. This job is not a merge gate.' >> "$GITHUB_STEP_SUMMARY"
       - name: Build instrumented ring harness
+        if: '!cancelled() && steps.dependencies.outcome == ''success'''
         id: harness
         run: python .github/scripts/run.py 600 build-ring python work/bridge-v2/build.py tests
       - name: Run instrumented ring contract
@@ -77,7 +82,7 @@ jobs:
         run: python .github/scripts/run.py 180 ring work/bridge-v2/tests/ring_harness
       - name: Build instrumented renderer
         id: renderer
-        if: '!cancelled() && matrix.mode == ''address'''
+        if: '!cancelled() && steps.dependencies.outcome == ''success'''
         run: python .github/scripts/run.py 600 build-renderer python work/bridge-v2/build.py host
       - name: Run instrumented renderer E2E
         if: '!cancelled() && steps.renderer.outcome == ''success'''

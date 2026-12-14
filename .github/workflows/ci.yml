@@ -37,6 +37,13 @@ jobs:
     name: Sanitizers
     uses: ./.github/workflows/sanitizers.yml
 
+  tsan:
+    name: ThreadSanitizer (advisory)
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/sanitizers.yml
+    with:
+      mode: thread
+
   gate:
     name: CI gate
     if: always()

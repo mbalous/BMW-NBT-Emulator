@@ -13,5 +13,5 @@ WarningsAsErrors: >
   clang-analyzer-core.StackAddressEscape,
   clang-analyzer-unix.Malloc,
   clang-analyzer-unix.MismatchedDeallocator
-HeaderFilterRegex: 'work/bridge-v2/((host|tests)/|[^/]+\.h$)'
+HeaderFilterRegex: 'work/bridge-v2/((guest|host|tests)/|[^/]+\.h$)'
 SystemHeaders: false
