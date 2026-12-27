@@ -9,15 +9,43 @@ import subprocess
 import sys
 import threading
 import time
-import tkinter as tk
-from tkinter import ttk
-from tkinter.scrolledtext import ScrolledText
 import urllib.request
 import webbrowser
 
 ROOT = Path(__file__).resolve().parent
 RUNNER = ROOT / 'work/graphics-port/hmi-runner'
 sys.path.insert(0, str(RUNNER))
+
+if __name__ == "__main__" and os.name != "nt" and os.environ.get("NBT_LAUNCHER_TK") != "1":
+    def _qt_interpreter():
+        try:
+            import PySide6.QtWidgets  # noqa: F401
+            return Path(sys.executable)
+        except ImportError:
+            try:
+                import PyQt6.QtWidgets  # noqa: F401
+                return Path(sys.executable)
+            except ImportError:
+                try:
+                    import webui
+                    return webui.viewer_python()
+                except Exception:
+                    return Path(sys.executable)
+    _python = _qt_interpreter()
+    if _python != Path(sys.executable) and not os.environ.get("NBT_LAUNCHER_REEXEC"):
+        _env = os.environ.copy()
+        _env["NBT_LAUNCHER_REEXEC"] = "1"
+        os.execve(str(_python), [str(_python), str(Path(__file__).resolve()), *sys.argv[1:]], _env)
+    try:
+        import launcher_qt
+    except ImportError:
+        pass
+    else:
+        raise SystemExit(launcher_qt.main())
+
+import tkinter as tk
+from tkinter import ttk
+from tkinter.scrolledtext import ScrolledText
 import webui
 host = webui.host
 

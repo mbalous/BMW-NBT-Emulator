@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import queue
 import re
 import sys
@@ -871,6 +872,17 @@ class LiveViewer:
 
 
 def main():
+    if os.name != "nt" and os.environ.get("NBT_VIEWER_BACKEND") != "tk":
+        try:
+            import viewer_qt
+        except ImportError:
+            viewer_qt = None
+        if viewer_qt is not None:
+            for name in ("DEFAULT_IFS", "NATIVE_IFS", "DEFAULT_RENDERER", "LEGACY_IFS", "PREVIOUS_IFS",
+                         "SOFTWARE_IFS", "NATIVE_CONTROLS", "FAST_RENDERER", "DEFAULT_PROFILE_FILES",
+                         "STARTUP_SCREEN", "TOOLS", "STARTUP_FRAME_MS", "VIEWER_ACTIONS"):
+                setattr(viewer_qt, name, globals()[name])
+            return viewer_qt.main()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--smoke-test", type=float, metavar="SECONDS",
                         help="Close cleanly this many seconds after displaying an actual renderer frame")

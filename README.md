@@ -61,7 +61,7 @@ Our long-term vision is to provide a flexible and realistic platform that combin
 | Host | Windows 10/11 x64 | x86_64 Linux desktop; WSL2 with WSLg |
 | CPU emulation | WHPX or TCG | KVM or TCG |
 | Graphics | ANGLE / Direct3D 11 | System EGL/GLES 2+; Mesa/WSLg |
-| Python | Python 3 with Tkinter | Python 3 with Tkinter and a virtual environment |
+| Python | Python 3 with Tkinter | Python 3 with Qt 6 (Wayland-native) and a virtual environment |
 | Dependencies | Expected QEMU/ANGLE binary directories | Native QEMU, C compiler, EGL/GLES development packages |
 
 Use Python 3.12 or newer and install `requirements.txt` in the active environment.

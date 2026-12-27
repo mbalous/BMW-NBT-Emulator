@@ -2,6 +2,7 @@
 import ctypes
 import json
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -75,6 +76,29 @@ def start():
 
 def viewer_python():
     """Prefer an installed 64-bit interpreter for fast firmware hashing/loading."""
+    if not host.WINDOWS:
+        candidates = [Path(sys.executable)]
+        for name in ("python3", "python"):
+            found = shutil.which(name)
+            if found:
+                candidates.append(Path(found))
+        candidates.append(Path("/usr/bin/python3"))
+        seen = set()
+        for candidate in candidates:
+            key = str(candidate)
+            if key in seen or not candidate.is_file():
+                continue
+            seen.add(key)
+            try:
+                result = subprocess.run(
+                    [str(candidate), "-c",
+                     "try:\n import PySide6.QtWidgets\nexcept ImportError:\n import PyQt6.QtWidgets"],
+                    capture_output=True, timeout=10, creationflags=host.NO_WINDOW)
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            if result.returncode == 0:
+                return candidate
+        return Path(sys.executable)
     if struct.calcsize('P') == 8:
         return Path(sys.executable)
     root = Path(os.environ.get('LOCALAPPDATA', '')) / 'Programs/Python'

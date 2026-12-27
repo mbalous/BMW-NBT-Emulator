@@ -2,8 +2,11 @@
 
 The same Python application supports Windows and x86_64 Linux. Linux runs native
 QEMU and the native EGL/GLES renderer: no Wine, Windows Python or Windows QEMU.
-Use a desktop session, or WSL2 with WSLg. Tk uses X11/XWayland, including under
-a Wayland desktop. This is not a headless product interface.
+Use a desktop session, or WSL2 with WSLg. On Linux the viewer and launcher use
+Qt 6 (PySide6, or PyQt6) and are native Wayland clients on Wayland desktops;
+Qt also uses X11/xcb when X11 is the only display. Windows keeps Tk. Without Qt
+bindings the Linux viewer falls back to the Tk viewer through X11/XWayland.
+This is not a headless product interface.
 
 ## Dependencies
 
@@ -11,15 +14,20 @@ For Ubuntu/Debian, install the following using your normal package-management
 workflow (the launcher never invokes sudo):
 
 ```sh
-sudo apt install python3 python3-venv python3-tk build-essential pkg-config \
+sudo apt install python3 python3-venv python3-tk python3-pyqt6 build-essential pkg-config \
     qemu-system-x86 libegl1-mesa-dev libgles2-mesa-dev xdg-utils
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-Use Python 3.12+ where available. Other distributions need equivalent Tk,
-QEMU x86, C development, EGL/GLES development and pkg-config packages.
+Use Python 3.12+ where available. Qt 6 Python bindings (`PySide6`/`PyQt6`) and
+the Qt Wayland platform plugin make the desktop windows Wayland-native; install
+the equivalent distribution packages (for example `pyside6` or `python-pyqt6`
+on Arch). `webui.viewer_python()` probes installed interpreters and chooses one
+with Qt 6 for the viewer; without Qt it uses Tk/XWayland. Other distributions
+need equivalent QEMU x86, C development, EGL/GLES development and pkg-config
+packages.
 
 The development runtime used x86_64 WSL2/WSLg, QEMU 10.2.2, Python 3.12.16,
 Zig 0.15.2 and Mesa 26.2.7's D3D12 backend. Ubuntu/Debian package instructions
@@ -79,6 +87,12 @@ python work/graphics-port/hmi-runner/webui.py
 
 The local web interface is at `http://127.0.0.1:8877`; it still controls the desktop
 viewer. OSM tiles and OSRM routes need internet. Back returns from the map to HMI.
+
+On Wayland the Qt viewer/launcher windows connect directly to the compositor
+(Qt reports `wayland` as its display platform). Set `NBT_VIEWER_BACKEND=tk` or
+`NBT_LAUNCHER_TK=1` only to force the legacy X11/XWayland Tk windows for
+troubleshooting. Qt's `QT_QPA_PLATFORM` environment variable is respected (the
+default Omarchy/Wayland `wayland;xcb` picks Wayland first).
 
 ## Acceleration and display
 
@@ -141,5 +155,6 @@ python tools/test_clock_adapter.py -q
 ```
 
 Renderer E2E checks require an available EGL display. Guest/firmware and desktop
-integration checks have their separate asset requirements. Docker and ARM64
-packaging are deferred.
+integration checks have their separate asset requirements. The Qt viewer unit
+tests run when PySide6 or PyQt6 is installed and use the offscreen platform.
+Docker and ARM64 packaging are deferred.
